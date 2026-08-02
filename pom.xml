@@ -12,10 +12,10 @@
     <properties>
         <skipLint>false</skipLint>
         <java.version>17</java.version>
-        <maven.compiler.source>1.8</maven.compiler.source>
-        <maven.compiler.target>1.8</maven.compiler.target>
-        <kotlin.version>1.9.25</kotlin.version>
-        <detekt.version>1.23.6</detekt.version>
+        <maven.compiler.source>17</maven.compiler.source>
+        <maven.compiler.target>17</maven.compiler.target>
+        <kotlin.version>2.3.20</kotlin.version>
+        <detekt.version>2.0.0-alpha.3</detekt.version>
     </properties>
 
     <dependencies>
@@ -25,13 +25,27 @@
             <version>${kotlin.version}</version>
         </dependency>
         <dependency>
-            <groupId>io.github.microutils</groupId>
-            <artifactId>kotlin-logging-jvm</artifactId>
-            <version>2.1.23</version>
+            <groupId>dev.detekt</groupId>
+            <artifactId>detekt-api</artifactId>
+            <version>${detekt.version}</version>
+            <exclusions>
+                <!--
+                  Detekt 2.0.0-alpha.0..alpha.3 publish the analysis-api modules only as a shaded
+                  "all"-classifier jar via Gradle Module Metadata; no plain Maven jar exists. Maven
+                  ignores .module metadata, so we exclude the transitive (plain) coordinates and add
+                  the "all" jars explicitly below. See the shared/backend parent pom for the same
+                  workaround. Can be dropped once we move to alpha.4+ (which publish plain jars).
+                -->
+                <exclusion>
+                    <groupId>dev.detekt</groupId>
+                    <artifactId>detekt-kotlin-analysis-api</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
-            <groupId>io.gitlab.arturbosch.detekt</groupId>
-            <artifactId>detekt-api</artifactId>
+            <groupId>dev.detekt</groupId>
+            <artifactId>detekt-kotlin-analysis-api</artifactId>
+            <classifier>all</classifier>
             <version>${detekt.version}</version>
         </dependency>
 
@@ -48,8 +62,41 @@
             <scope>test</scope>
         </dependency>
         <dependency>
-            <groupId>io.gitlab.arturbosch.detekt</groupId>
+            <groupId>dev.detekt</groupId>
             <artifactId>detekt-test</artifactId>
+            <version>${detekt.version}</version>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>dev.detekt</groupId>
+                    <artifactId>detekt-kotlin-analysis-api</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>dev.detekt</groupId>
+                    <artifactId>detekt-kotlin-analysis-api-standalone</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>dev.detekt</groupId>
+            <artifactId>detekt-test-junit</artifactId>
+            <version>${detekt.version}</version>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>dev.detekt</groupId>
+                    <artifactId>detekt-kotlin-analysis-api</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>dev.detekt</groupId>
+                    <artifactId>detekt-kotlin-analysis-api-standalone</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>dev.detekt</groupId>
+            <artifactId>detekt-kotlin-analysis-api-standalone</artifactId>
+            <classifier>all</classifier>
             <version>${detekt.version}</version>
             <scope>test</scope>
         </dependency>

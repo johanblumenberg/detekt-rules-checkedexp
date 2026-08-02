@@ -1,17 +1,17 @@
 package nu.blumenberg.detekt.checkedexp
 
+import dev.detekt.api.RuleSet
+import dev.detekt.api.RuleSetId
+import dev.detekt.api.RuleSetProvider
 import nu.blumenberg.detekt.checkedexp.rules.CheckedExpRule
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.RuleSet
-import io.gitlab.arturbosch.detekt.api.RuleSetProvider
 
 class CheckedExpProvider : RuleSetProvider {
-    override val ruleSetId: String = "checkedexp"
+    override val ruleSetId = RuleSetId("checkedexp")
 
-    override fun instance(config: Config): RuleSet = RuleSet(
+    override fun instance(): RuleSet = RuleSet(
         ruleSetId,
         listOf(
-            CheckedExpRule(config),
+            ::CheckedExpRule,
         ),
     )
 }

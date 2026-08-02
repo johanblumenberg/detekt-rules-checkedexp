@@ -1,17 +1,17 @@
 package nu.blumenberg.detekt.checkedexp.rules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.SeverityLevel
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.api.SourceLocation
+import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinEnvironmentContainer
 import org.hamcrest.MatcherAssert.assertThat
 import org.hamcrest.Matchers.containsString
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
-class CheckedExpRuleTest(val env: KotlinCoreEnvironment) {
+class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
     private val subject = CheckedExpRule(Config.empty)
 
     @Test
@@ -22,17 +22,17 @@ class CheckedExpRuleTest(val env: KotlinCoreEnvironment) {
 
             @Throws(TestException::class)
             fun throwingFunction() {}
-            
+
             fun fn() {
               throwingFunction()
             }
             """.trimIndent()
 
-        val findings = subject.compileAndLintWithContext(env, code)
+        val findings = subject.lintWithContext(env, code)
 
         assertEquals(1, findings.size)
-        assertEquals(SeverityLevel.ERROR, findings[0].severity)
-        assertThat(findings[0].message, containsString("main.kt:8:5 Exception \"TestException\" not handled"))
+        assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+        assertEquals(SourceLocation(7, 3), findings[0].entity.location.source)
     }
 
     @Test
@@ -43,13 +43,13 @@ class CheckedExpRuleTest(val env: KotlinCoreEnvironment) {
 
             @Throws(TestException::class)
             fun throwingFunction() {}
-            
+
             fun fn() {
               throwingFunction()
             }
             """.trimIndent()
 
-        val findings = subject.compileAndLintWithContext(env, code)
+        val findings = subject.lintWithContext(env, code)
         assertEquals(0, findings.size)
     }
 
@@ -58,13 +58,13 @@ class CheckedExpRuleTest(val env: KotlinCoreEnvironment) {
         val code =
             """
             fun nonThrowingFunction() {}
-            
+
             fun fn() {
               nonThrowingFunction()
             }
             """.trimIndent()
 
-        val findings = subject.compileAndLintWithContext(env, code)
+        val findings = subject.lintWithContext(env, code)
         assertEquals(0, findings.size)
     }
 
@@ -76,7 +76,7 @@ class CheckedExpRuleTest(val env: KotlinCoreEnvironment) {
 
             @Throws(TestException::class)
             fun throwingFunction() {}
-            
+
             fun fn() {
               try {
                 throwingFunction()
@@ -86,7 +86,7 @@ class CheckedExpRuleTest(val env: KotlinCoreEnvironment) {
             }
             """.trimIndent()
 
-        val findings = subject.compileAndLintWithContext(env, code)
+        val findings = subject.lintWithContext(env, code)
         assertEquals(0, findings.size)
     }
 
@@ -98,7 +98,7 @@ class CheckedExpRuleTest(val env: KotlinCoreEnvironment) {
 
             @Throws(TestException::class)
             fun throwingFunction() {}
-            
+
             fun fn() {
               try {
                 throwingFunction()
@@ -108,11 +108,11 @@ class CheckedExpRuleTest(val env: KotlinCoreEnvironment) {
             }
             """.trimIndent()
 
-        val findings = subject.compileAndLintWithContext(env, code)
+        val findings = subject.lintWithContext(env, code)
 
         assertEquals(1, findings.size)
-        assertEquals(SeverityLevel.ERROR, findings[0].severity)
-        assertThat(findings[0].message, containsString("main.kt:8:5 Exception \"TestException\" not handled"))
+        assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+        assertEquals(SourceLocation(8, 5), findings[0].entity.location.source)
     }
 
     @Test
@@ -123,7 +123,7 @@ class CheckedExpRuleTest(val env: KotlinCoreEnvironment) {
 
             @Throws(TestException::class)
             fun throwingFunction() {}
-            
+
             fun fn() {
               try {
                 throwingFunction()
@@ -133,7 +133,7 @@ class CheckedExpRuleTest(val env: KotlinCoreEnvironment) {
             }
             """.trimIndent()
 
-        val findings = subject.compileAndLintWithContext(env, code)
+        val findings = subject.lintWithContext(env, code)
         assertEquals(0, findings.size)
     }
 
@@ -154,7 +154,7 @@ class CheckedExpRuleTest(val env: KotlinCoreEnvironment) {
             }
             """.trimIndent()
 
-        val findings = subject.compileAndLintWithContext(env, code)
+        val findings = subject.lintWithContext(env, code)
         assertEquals(0, findings.size)
     }
 
@@ -173,13 +173,14 @@ class CheckedExpRuleTest(val env: KotlinCoreEnvironment) {
             }
             """.trimIndent()
 
-        val findings = subject.compileAndLintWithContext(env, code)
+        val findings = subject.lintWithContext(env, code)
         assertEquals(0, findings.size)
     }
 
-    // Throw exceptions
+    // TODO: extend coverage
+    // Throw expressions (not just calls)
     // Nested in for loops, if statements, ...
-    // Calling java functions
+    // Calling Java functions
     // Lambda functions
-    // body expressions: fun x(): String = "abc"
+    // Expression bodies: fun x(): String = "abc"
 }

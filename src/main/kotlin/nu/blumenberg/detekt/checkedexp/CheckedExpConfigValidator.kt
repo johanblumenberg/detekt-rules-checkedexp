@@ -1,8 +1,8 @@
 package nu.blumenberg.detekt.checkedexp
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.ConfigValidator
-import io.gitlab.arturbosch.detekt.api.Notification
+import dev.detekt.api.Config
+import dev.detekt.api.ConfigValidator
+import dev.detekt.api.Notification
 
 class CheckedExpConfigValidator : ConfigValidator {
     override val id: String = "CheckedExpConfigValidator"
