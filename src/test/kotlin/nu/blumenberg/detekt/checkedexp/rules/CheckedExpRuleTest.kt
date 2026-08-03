@@ -894,7 +894,92 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
         }
     }
 
+    @Nested
+    inner class `Calling a suspend function that declares checked exceptions` {
+        // suspend is just a modifier - it does not change call resolution or how @Throws is read -
+        // so these behave exactly like regular functions.
+
+        @Test
+        fun `Error calling suspend throws function without handling`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                suspend fun throwingFunction() {}
+
+                suspend fun fn() {
+                  throwingFunction()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(7, 3), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Accept calling suspend function throwing unchecked exception`() {
+            val code =
+                """
+                class RuntimeTestException : RuntimeException()
+
+                @Throws(RuntimeTestException::class)
+                suspend fun throwingFunction() {}
+
+                suspend fun fn() {
+                  throwingFunction()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept calling suspend throws function handled by catch`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                suspend fun throwingFunction() {}
+
+                suspend fun fn() {
+                  try {
+                    throwingFunction()
+                  } catch (e: TestException) {
+                    // handled
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept calling suspend throws function handled by throws declaration`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                suspend fun throwingFunction() {}
+
+                @Throws(TestException::class)
+                suspend fun fn() {
+                  throwingFunction()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+    }
+
     // Calling Java functions (@Throws sourced from Java bytecode / throws clauses)
-    // suspend functions
     // Private functions should not need @Throws declarations
 }
