@@ -32,6 +32,7 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
 
             assertEquals(1, findings.size)
             assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(4, 3), findings[0].entity.location.source)
         }
 
         @Test
@@ -88,6 +89,47 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
         }
 
         @Test
+        fun `Error on rethrowing checked exception`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                fun fn() {
+                  try {
+                    throw TestException()
+                  } catch (e: TestException) {
+                    throw e
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(7, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Accept on rethrowing checked exception handled by @Throws`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun fn() {
+                  try {
+                    throw TestException()
+                  } catch (e: TestException) {
+                    throw e
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
         fun `Error on throwing checked exception and catching other exception`() {
             val code =
                 """
@@ -106,6 +148,7 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
 
             assertEquals(1, findings.size)
             assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(5, 5), findings[0].entity.location.source)
         }
 
         @Test
@@ -117,6 +160,26 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
                 @Throws(TestException::class)
                 fun fn() {
                   throw TestException()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept on throwing checked exception inside catch other exception declared with throws`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun fn() {
+                  try {
+                    throw TestException()
+                  } catch (e: java.io.IOException) {
+                    // unrelated exception
+                  }
                 }
                 """.trimIndent()
 
@@ -333,6 +396,7 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
             val findings = subject.lintWithContext(env, code)
 
             assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
             assertEquals(SourceLocation(9, 7), findings[0].entity.location.source)
         }
 
@@ -352,6 +416,7 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
             val findings = subject.lintWithContext(env, code)
 
             assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
             assertEquals(SourceLocation(6, 3), findings[0].entity.location.source)
         }
     }
@@ -400,6 +465,7 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
             val findings = subject.lintWithContext(env, code)
 
             assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
             assertEquals(SourceLocation(8, 5), findings[0].entity.location.source)
         }
 
@@ -422,6 +488,7 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
             val findings = subject.lintWithContext(env, code)
 
             assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
             assertEquals(SourceLocation(8, 13), findings[0].entity.location.source)
         }
 
@@ -449,6 +516,7 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
 
             assertEquals(1, findings.size)
             assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(12, 5), findings[0].entity.location.source)
         }
 
         @Test
@@ -473,6 +541,7 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
 
             assertEquals(1, findings.size)
             assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(10, 5), findings[0].entity.location.source)
         }
 
         @Test
@@ -519,6 +588,7 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
             val findings = subject.lintWithContext(env, code)
 
             assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
             assertEquals(SourceLocation(6, 12), findings[0].entity.location.source)
         }
 
@@ -587,6 +657,7 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
             val findings = subject.lintWithContext(env, code)
 
             assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
             assertEquals(SourceLocation(8, 5), findings[0].entity.location.source)
         }
 
@@ -790,11 +861,11 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
 
             assertEquals(1, findings.size)
             assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(9, 7), findings[0].entity.location.source)
         }
     }
 
     // Calling Java functions (@Throws sourced from Java bytecode / throws clauses)
-    // Rethrowing a caught exception
-    // suspend functions and inline lambdas
+    // suspend functions
     // Private functions should not need @Throws declarations
 }
