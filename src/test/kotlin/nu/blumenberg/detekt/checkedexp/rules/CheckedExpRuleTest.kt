@@ -980,6 +980,106 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
         }
     }
 
-    // Calling Java functions (@Throws sourced from Java bytecode / throws clauses)
+    @Nested
+    inner class `Calling a Java method that declares exceptions` {
+        // Java methods have no @Throws annotation; their checked exceptions come from the `throws`
+        // clause, read from the Java PSI (throws list) of the resolved method. JDK methods are used
+        // here so no custom Java sources are needed.
+
+        @Test
+        fun `Error calling Java method declaring checked exception without handling`() {
+            val code =
+                """
+                fun fn() {
+                  Thread.sleep(1000)
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"InterruptedException\" not handled"))
+        }
+
+        @Test
+        fun `Error calling Java method declaring IOException without handling`() {
+            val code =
+                """
+                fun fn() {
+                  java.io.File.createTempFile("pre", "suf")
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"IOException\" not handled"))
+        }
+
+        @Test
+        fun `Accept calling Java method declaring unchecked exception`() {
+            // Integer.parseInt declares `throws NumberFormatException`, which is unchecked.
+            val code =
+                """
+                fun fn() {
+                  Integer.parseInt("5")
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept calling Java method with checked exception handled by catch`() {
+            val code =
+                """
+                fun fn() {
+                  try {
+                    Thread.sleep(1000)
+                  } catch (e: InterruptedException) {
+                    // handled
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error calling Java method with checked exception caught by other exception`() {
+            val code =
+                """
+                fun fn() {
+                  try {
+                    Thread.sleep(1000)
+                  } catch (e: java.io.IOException) {
+                    // unrelated
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"InterruptedException\" not handled"))
+        }
+
+        @Test
+        fun `Accept calling Java method with checked exception handled by throws declaration`() {
+            val code =
+                """
+                @Throws(InterruptedException::class)
+                fun fn() {
+                  Thread.sleep(1000)
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+    }
+
     // Private functions should not need @Throws declarations
 }

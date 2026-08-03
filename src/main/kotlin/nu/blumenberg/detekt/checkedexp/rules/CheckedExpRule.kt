@@ -1,20 +1,24 @@
 package nu.blumenberg.detekt.checkedexp.rules
 
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiMethod
 import dev.detekt.api.Config
 import dev.detekt.api.Entity
 import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
+import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.analyze
 import org.jetbrains.kotlin.analysis.api.annotations.KaAnnotationValue
+import org.jetbrains.kotlin.analysis.api.components.asKaType
 import org.jetbrains.kotlin.analysis.api.resolution.singleFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaDeclarationSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
+import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.psi.KtCallExpression
@@ -65,7 +69,7 @@ class CheckedExpRule(config: Config) :
 
         analyze(expression) {
             val symbol = expression.resolveToCall()?.singleFunctionCallOrNull()?.symbol ?: return
-            val declaredExceptions = checkedExceptions(symbol)
+            val declaredExceptions = checkedExceptions(symbol, expression)
             if (declaredExceptions.isEmpty()) return
 
             val handled = handledExceptions(expression)
@@ -135,15 +139,29 @@ class CheckedExpRule(config: Config) :
     }
 }
 
-/** The checked (non-runtime, non-error) exception types listed in a symbol's @Throws annotations. */
-private fun KaSession.checkedExceptions(symbol: KaDeclarationSymbol): List<KaType> =
-    throwsExceptions(symbol).filter { isChecked(it) }
+/**
+ * The checked (non-runtime, non-error) exception types a function is declared to throw: from a
+ * Kotlin @Throws annotation, or - for Java methods, which have no such annotation - from the `throws`
+ * clause read off the Java PSI. [useSite] provides resolution context for the Java-to-Kotlin type
+ * conversion.
+ */
+private fun KaSession.checkedExceptions(symbol: KaDeclarationSymbol, useSite: KtElement): List<KaType> =
+    (throwsExceptions(symbol) + javaThrowsExceptions(symbol, useSite)).filter { isChecked(it) }
 
 private fun KaSession.throwsExceptions(symbol: KaDeclarationSymbol): List<KaType> =
     symbol.annotations
         .filter { it.classId in THROWS_CLASS_IDS }
         .flatMap { annotation -> annotation.arguments }
         .flatMap { argument -> argument.expression.classLiteralTypes() }
+
+/** Exception types from a Java method's `throws` clause, which the Analysis API does not expose. */
+@OptIn(KaExperimentalApi::class)
+private fun KaSession.javaThrowsExceptions(symbol: KaDeclarationSymbol, useSite: KtElement): List<KaType> =
+    (symbol.psi as? PsiMethod)
+        ?.throwsList
+        ?.referencedTypes
+        ?.mapNotNull { it.asKaType(useSite) }
+        .orEmpty()
 
 private fun KaAnnotationValue.classLiteralTypes(): List<KaType> = when (this) {
     is KaAnnotationValue.ClassLiteralValue -> listOf(type)
@@ -154,5 +172,12 @@ private fun KaAnnotationValue.classLiteralTypes(): List<KaType> = when (this) {
 private fun KaSession.isChecked(type: KaType): Boolean =
     !type.isSubtypeOf(RUNTIME_EXCEPTION) && !type.isSubtypeOf(ERROR)
 
-private fun KaType.simpleName(): String =
-    (this as? KaClassType)?.classId?.shortClassName?.asString() ?: toString()
+private fun KaType.simpleName(): String {
+    // Java types come back as flexible (platform) types, e.g. `InterruptedException!`; unwrap those.
+    val classType = when (this) {
+        is KaClassType -> this
+        is KaFlexibleType -> lowerBound as? KaClassType
+        else -> null
+    }
+    return classType?.classId?.shortClassName?.asString() ?: toString()
+}
