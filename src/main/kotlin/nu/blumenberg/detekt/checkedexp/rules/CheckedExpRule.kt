@@ -1,5 +1,6 @@
 package nu.blumenberg.detekt.checkedexp.rules
 
+import com.intellij.psi.PsiElement
 import dev.detekt.api.Config
 import dev.detekt.api.Entity
 import dev.detekt.api.Finding
@@ -11,16 +12,19 @@ import org.jetbrains.kotlin.analysis.api.annotations.KaAnnotationValue
 import org.jetbrains.kotlin.analysis.api.resolution.singleFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaDeclarationSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtThrowExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.psiUtil.getParentOfType
-import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 
 private val THROWS_CLASS_IDS = setOf(
@@ -79,23 +83,50 @@ class CheckedExpRule(config: Config) :
         }
     }
 
-    /** Exception types the enclosing code either catches (enclosing try) or re-declares (own @Throws). */
+    /** Exception types the enclosing scope either catches (enclosing try) or re-declares (own @Throws). */
     private fun KaSession.handledExceptions(expression: KtExpression): List<KaType> {
-        val declared = expression.getStrictParentOfType<KtNamedFunction>()
+        val boundary = enclosingScope(expression)
+        val declared = (boundary as? KtNamedFunction)
             ?.let { throwsExceptions(it.symbol) }
             .orEmpty()
 
-        return caughtExceptions(expression) + declared
+        return caughtExceptions(expression, boundary) + declared
     }
 
     /**
-     * Exception types caught by an enclosing try/catch. A `try` only protects code inside its own
-     * `try` block - not code in its `catch` or `finally` blocks - so we walk outwards and collect
-     * catch clauses only from trys whose `try` block actually contains [expression].
+     * The nearest enclosing scope a checked exception cannot statically escape: a named function, or
+     * a lambda passed to a non-inline parameter. A lambda passed to an inline parameter is inlined
+     * into its caller, so it is transparent - we skip it and keep looking outwards.
      */
-    private fun KaSession.caughtExceptions(expression: KtExpression): List<KaType> = buildList {
+    private fun KaSession.enclosingScope(expression: KtExpression): KtElement? {
+        var current: PsiElement? = expression.parent
+        while (current != null) {
+            when (current) {
+                is KtNamedFunction -> return current
+                is KtLambdaExpression -> if (!isInlinedLambda(current)) return current
+            }
+            current = current.parent
+        }
+        return null
+    }
+
+    /** True if [lambda] is passed to an inline parameter, meaning its body is inlined into the caller. */
+    private fun KaSession.isInlinedLambda(lambda: KtLambdaExpression): Boolean {
+        val call = lambda.getParentOfType<KtCallExpression>(strict = true) ?: return false
+        val functionCall = call.resolveToCall()?.singleFunctionCallOrNull() ?: return false
+        if ((functionCall.symbol as? KaNamedFunctionSymbol)?.isInline != true) return false
+        val parameter = functionCall.argumentMapping[lambda]?.symbol as? KaValueParameterSymbol ?: return false
+        return !parameter.isNoinline && !parameter.isCrossinline
+    }
+
+    /**
+     * Exception types caught by a try/catch between [expression] and [boundary]. A `try` only
+     * protects code inside its own `try` block - not its `catch` or `finally` blocks - and clauses
+     * outside the current scope do not apply, so we stop once we leave [boundary].
+     */
+    private fun KaSession.caughtExceptions(expression: KtExpression, boundary: KtElement?): List<KaType> = buildList {
         var enclosing = expression.getParentOfType<KtTryExpression>(strict = true)
-        while (enclosing != null) {
+        while (enclosing != null && (boundary == null || boundary.isAncestor(enclosing))) {
             if (enclosing.tryBlock.isAncestor(expression)) {
                 addAll(enclosing.catchClauses.mapNotNull { it.catchParameter?.typeReference?.type })
             }

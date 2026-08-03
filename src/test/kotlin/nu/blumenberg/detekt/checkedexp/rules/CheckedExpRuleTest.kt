@@ -8,7 +8,6 @@ import dev.detekt.test.utils.KotlinEnvironmentContainer
 import org.hamcrest.MatcherAssert.assertThat
 import org.hamcrest.Matchers.containsString
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 
@@ -542,10 +541,110 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
     }
 
     @Nested
-    @Disabled("Lambda functions not yet implemented")
-    inner class `Throwing from inside a lambda function` {
+    inner class `Throwing from inside an inline lambda function` {
+        // Lambdas passed to inline functions are inlined into the caller, so a checked exception
+        // propagates lexically to the enclosing function - the lambda is transparent.
+
         @Test
-        fun `Error calling throws function inside lambda`() {
+        fun `Error calling throws function inside inline lambda without handling`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun throwingFunction() {}
+
+                fun fn() {
+                  run {
+                    throwingFunction()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(8, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Error calling throws function inside inline collection lambda without handling`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun throwingFunction() {}
+
+                fun fn() {
+                  listOf(1, 2).forEach {
+                    throwingFunction()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertEquals(SourceLocation(8, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Accept calling throws function inside inline lambda handled by surrounding catch`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun throwingFunction() {}
+
+                fun fn() {
+                  try {
+                    run {
+                      throwingFunction()
+                    }
+                  } catch (e: TestException) {
+                    // handled
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept calling throws function inside inline lambda handled by enclosing throws`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun throwingFunction() {}
+
+                @Throws(TestException::class)
+                fun fn() {
+                  run {
+                    throwingFunction()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+    }
+
+    @Nested
+    inner class `Throwing from inside a non-inline lambda function` {
+        // Lambdas passed to non-inline functions are opaque: the checked exception cannot be
+        // tracked through the function type, and a lambda has no @Throws escape hatch, so it must
+        // be handled inside the lambda itself. Neither the enclosing function's @Throws nor a
+        // surrounding try/catch rescues it.
+
+        @Test
+        fun `Error calling throws function inside non-inline lambda without handling`() {
             val code =
                 """
                 class TestException : Exception()
@@ -565,12 +664,107 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
             val findings = subject.lintWithContext(env, code)
 
             assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
             assertEquals(SourceLocation(10, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Accept calling throws function inside non-inline lambda handled within the lambda`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun throwingFunction() {}
+
+                fun runBlock(block: () -> Unit) = block()
+
+                fun fn() {
+                  runBlock {
+                    try {
+                      throwingFunction()
+                    } catch (e: TestException) {
+                      // handled inside the lambda
+                    }
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept calling function throwing unchecked exception inside non-inline lambda`() {
+            val code =
+                """
+                class RuntimeTestException : RuntimeException()
+
+                @Throws(RuntimeTestException::class)
+                fun throwingFunction() {}
+
+                fun runBlock(block: () -> Unit) = block()
+
+                fun fn() {
+                  runBlock {
+                    throwingFunction()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept calling non-throwing function inside non-inline lambda`() {
+            val code =
+                """
+                fun nonThrowingFunction() {}
+
+                fun runBlock(block: () -> Unit) = block()
+
+                fun fn() {
+                  runBlock {
+                    nonThrowingFunction()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error calling throws function inside non-inline lambda even when enclosing function declares throws`() {
+            // The enclosing function's @Throws covers what fn itself throws, not the deferred body
+            // of a non-inline lambda, so the exception must still be handled inside the lambda.
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun throwingFunction() {}
+
+                fun runBlock(block: () -> Unit) = block()
+
+                @Throws(TestException::class)
+                fun fn() {
+                  runBlock {
+                    throwingFunction()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(11, 5), findings[0].entity.location.source)
         }
     }
 
     @Nested
-    @Disabled("Local functions not yet implemented")
     inner class `Throwing from inside a local function` {
         @Test
         fun `Error calling throws function inside local function defined in an outer try`() {
@@ -602,4 +796,5 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
     // Calling Java functions (@Throws sourced from Java bytecode / throws clauses)
     // Rethrowing a caught exception
     // suspend functions and inline lambdas
+    // Private functions should not need @Throws declarations
 }
