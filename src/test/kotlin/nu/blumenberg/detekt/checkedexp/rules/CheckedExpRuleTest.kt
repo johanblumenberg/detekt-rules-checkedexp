@@ -569,6 +569,36 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
         }
     }
 
+    @Nested
+    @Disabled("Local functions not yet implemented")
+    inner class `Throwing from inside a local function` {
+        @Test
+        fun `Error calling throws function inside local function defined in an outer try`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun throwingFunction() {}
+
+                fun fn() {
+                  try {
+                    fun local() {
+                      throwingFunction()
+                    }
+                  } catch (e: TestException) {
+                    // does not guard the body of local()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+        }
+    }
+
     // Calling Java functions (@Throws sourced from Java bytecode / throws clauses)
     // Rethrowing a caught exception
     // suspend functions and inline lambdas
