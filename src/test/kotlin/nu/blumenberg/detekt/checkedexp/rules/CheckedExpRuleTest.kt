@@ -705,6 +705,35 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
             val findings = subject.lintWithContext(env, code)
             assertEquals(0, findings.size)
         }
+
+        @Test
+        fun `Error calling throws function inside crossinline lambda even when enclosing function declares throws`() {
+            // A crossinline lambda may be invoked from a deferred context, so we conservatively treat
+            // it as opaque like a non-inline lambda: the enclosing function's @Throws does not cover
+            // it, and the exception must be handled inside the lambda.
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun throwingFunction() {}
+
+                inline fun runBlock(crossinline block: () -> Unit) = block()
+
+                @Throws(TestException::class)
+                fun fn() {
+                  runBlock {
+                    throwingFunction()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(11, 5), findings[0].entity.location.source)
+        }
     }
 
     @Nested
