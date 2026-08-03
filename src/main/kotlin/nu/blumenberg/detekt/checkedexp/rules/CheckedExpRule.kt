@@ -15,10 +15,13 @@ import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtThrowExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.psiUtil.getParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
+import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 
 private val THROWS_CLASS_IDS = setOf(
     ClassId.fromString("kotlin/jvm/Throws"),
@@ -30,10 +33,28 @@ private val ERROR = ClassId.fromString("kotlin/Error")
 class CheckedExpRule(config: Config) :
     Rule(
         config,
-        "Reports calls to functions declaring checked exceptions (via @Throws) that are neither " +
-            "caught nor re-declared by the caller.",
+        "Reports checked exceptions - thrown directly or declared via @Throws on a called " +
+            "function - that are neither caught nor re-declared by the enclosing function.",
     ),
     RequiresAnalysisApi {
+    override fun visitThrowExpression(expression: KtThrowExpression) {
+        super.visitThrowExpression(expression)
+
+        analyze(expression) {
+            val thrownType = expression.thrownExpression?.expressionType ?: return
+            if (!isChecked(thrownType)) return
+
+            val handled = handledExceptions(expression)
+            if (handled.any { thrownType.isSubtypeOf(it) }) return
+
+            report(
+                Finding(
+                    Entity.from(expression),
+                    "Exception \"${thrownType.simpleName()}\" not handled",
+                ),
+            )
+        }
+    }
 
     override fun visitCallExpression(expression: KtCallExpression) {
         super.visitCallExpression(expression)
@@ -58,18 +79,28 @@ class CheckedExpRule(config: Config) :
         }
     }
 
-    /** Exception types the caller either catches (enclosing try) or re-declares (own @Throws). */
-    private fun KaSession.handledExceptions(expression: KtCallExpression): List<KaType> {
-        val caught = expression.getParentOfType<KtTryExpression>(strict = true)
-            ?.catchClauses
-            ?.mapNotNull { it.catchParameter?.typeReference?.type }
-            .orEmpty()
-
+    /** Exception types the enclosing code either catches (enclosing try) or re-declares (own @Throws). */
+    private fun KaSession.handledExceptions(expression: KtExpression): List<KaType> {
         val declared = expression.getStrictParentOfType<KtNamedFunction>()
             ?.let { throwsExceptions(it.symbol) }
             .orEmpty()
 
-        return caught + declared
+        return caughtExceptions(expression) + declared
+    }
+
+    /**
+     * Exception types caught by an enclosing try/catch. A `try` only protects code inside its own
+     * `try` block - not code in its `catch` or `finally` blocks - so we walk outwards and collect
+     * catch clauses only from trys whose `try` block actually contains [expression].
+     */
+    private fun KaSession.caughtExceptions(expression: KtExpression): List<KaType> = buildList {
+        var enclosing = expression.getParentOfType<KtTryExpression>(strict = true)
+        while (enclosing != null) {
+            if (enclosing.tryBlock.isAncestor(expression)) {
+                addAll(enclosing.catchClauses.mapNotNull { it.catchParameter?.typeReference?.type })
+            }
+            enclosing = enclosing.getParentOfType<KtTryExpression>(strict = true)
+        }
     }
 }
 
