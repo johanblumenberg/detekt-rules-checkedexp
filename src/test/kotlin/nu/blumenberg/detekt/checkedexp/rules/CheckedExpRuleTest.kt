@@ -1081,5 +1081,212 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
         }
     }
 
-    // Private functions should not need @Throws declarations
+    @Nested
+    inner class `Private functions with inferred checked exceptions` {
+        // A private function does not need a @Throws annotation. Instead, the checked exceptions it
+        // can throw are inferred from its body, and calling it behaves as if it declared them - so
+        // an unhandled exception is reported at the caller's call site, not inside the private
+        // function itself.
+
+        @Test
+        fun `Accept private function throwing checked exception without annotation`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                private fun p() {
+                  throw TestException()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error calling private function that throws without handling`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                private fun p() {
+                  throw TestException()
+                }
+
+                fun fn() {
+                  p()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(8, 3), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Accept calling private function that throws when handled by catch`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                private fun p() {
+                  throw TestException()
+                }
+
+                fun fn() {
+                  try {
+                    p()
+                  } catch (e: TestException) {
+                    // handled
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept private function that handles its own checked exception`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                private fun p() {
+                  try {
+                    throw TestException()
+                  } catch (e: TestException) {
+                    // handled internally, nothing escapes
+                  }
+                }
+
+                fun fn() {
+                  p()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error calling private function that calls a throwing function`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun throwingFunction() {}
+
+                private fun p() {
+                  throwingFunction()
+                }
+
+                fun fn() {
+                  p()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(11, 3), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Accept calling private function that throws unchecked exception`() {
+            val code =
+                """
+                private fun p() {
+                  throw RuntimeException()
+                }
+
+                fun fn() {
+                  p()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error calling through a chain of private functions`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                private fun a() {
+                  throw TestException()
+                }
+
+                private fun b() {
+                  a()
+                }
+
+                fun fn() {
+                  b()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(12, 3), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Error calling private member function that throws`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                class Foo {
+                  private fun p() {
+                    throw TestException()
+                  }
+
+                  fun fn() {
+                    p()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(9, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Error calling recursive private function that throws`() {
+            // Inference must terminate when a private function (transitively) calls itself.
+            val code =
+                """
+                class TestException : Exception()
+
+                private fun p(n: Int) {
+                  if (n > 0) p(n - 1)
+                  throw TestException()
+                }
+
+                fun fn() {
+                  p(3)
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(9, 3), findings[0].entity.location.source)
+        }
+    }
+
+    // @Throws on interfaces
 }

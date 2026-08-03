@@ -20,6 +20,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtElement
@@ -28,6 +29,7 @@ import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtThrowExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 
@@ -49,6 +51,7 @@ class CheckedExpRule(config: Config) :
         super.visitThrowExpression(expression)
 
         analyze(expression) {
+            if (isInsidePrivateFunction(expression)) return
             val thrownType = expression.thrownExpression?.expressionType ?: return
             if (!isChecked(thrownType)) return
 
@@ -68,6 +71,7 @@ class CheckedExpRule(config: Config) :
         super.visitCallExpression(expression)
 
         analyze(expression) {
+            if (isInsidePrivateFunction(expression)) return
             val symbol = expression.resolveToCall()?.singleFunctionCallOrNull()?.symbol ?: return
             val declaredExceptions = checkedExceptions(symbol, expression)
             if (declaredExceptions.isEmpty()) return
@@ -86,67 +90,80 @@ class CheckedExpRule(config: Config) :
                 }
         }
     }
+}
 
-    /** Exception types the enclosing scope either catches (enclosing try) or re-declares (own @Throws). */
-    private fun KaSession.handledExceptions(expression: KtExpression): List<KaType> {
-        val boundary = enclosingScope(expression)
-        val declared = (boundary as? KtNamedFunction)
-            ?.let { throwsExceptions(it.symbol) }
-            .orEmpty()
+/**
+ * A private function does not need to declare its checked exceptions; they are inferred from its
+ * body instead. So anything escaping a private function is not an error there - it becomes part of
+ * the function's inferred throws and is reported at the caller's call site instead.
+ */
+private fun KaSession.isInsidePrivateFunction(expression: KtExpression): Boolean =
+    (enclosingScope(expression) as? KtNamedFunction)?.isPrivate() == true
 
-        return caughtExceptions(expression, boundary) + declared
-    }
+/** Exception types the enclosing scope either catches (enclosing try) or re-declares (own @Throws). */
+private fun KaSession.handledExceptions(expression: KtExpression): List<KaType> {
+    val boundary = enclosingScope(expression)
+    val declared = (boundary as? KtNamedFunction)
+        ?.let { throwsExceptions(it.symbol) }
+        .orEmpty()
 
-    /**
-     * The nearest enclosing scope a checked exception cannot statically escape: a named function, or
-     * a lambda passed to a non-inline parameter. A lambda passed to an inline parameter is inlined
-     * into its caller, so it is transparent - we skip it and keep looking outwards.
-     */
-    private fun KaSession.enclosingScope(expression: KtExpression): KtElement? {
-        var current: PsiElement? = expression.parent
-        while (current != null) {
-            when (current) {
-                is KtNamedFunction -> return current
-                is KtLambdaExpression -> if (!isInlinedLambda(current)) return current
-            }
-            current = current.parent
+    return caughtExceptions(expression, boundary) + declared
+}
+
+/**
+ * The nearest enclosing scope a checked exception cannot statically escape: a named function, or a
+ * lambda passed to a non-inline parameter. A lambda passed to an inline parameter is inlined into
+ * its caller, so it is transparent - we skip it and keep looking outwards.
+ */
+private fun KaSession.enclosingScope(expression: KtExpression): KtElement? {
+    var current: PsiElement? = expression.parent
+    while (current != null) {
+        when (current) {
+            is KtNamedFunction -> return current
+            is KtLambdaExpression -> if (!isInlinedLambda(current)) return current
         }
-        return null
+        current = current.parent
     }
+    return null
+}
 
-    /** True if [lambda] is passed to an inline parameter, meaning its body is inlined into the caller. */
-    private fun KaSession.isInlinedLambda(lambda: KtLambdaExpression): Boolean {
-        val call = lambda.getParentOfType<KtCallExpression>(strict = true) ?: return false
-        val functionCall = call.resolveToCall()?.singleFunctionCallOrNull() ?: return false
-        if ((functionCall.symbol as? KaNamedFunctionSymbol)?.isInline != true) return false
-        val parameter = functionCall.argumentMapping[lambda]?.symbol as? KaValueParameterSymbol ?: return false
-        return !parameter.isNoinline && !parameter.isCrossinline
-    }
+/** True if [lambda] is passed to an inline parameter, meaning its body is inlined into the caller. */
+private fun KaSession.isInlinedLambda(lambda: KtLambdaExpression): Boolean {
+    val call = lambda.getParentOfType<KtCallExpression>(strict = true) ?: return false
+    val functionCall = call.resolveToCall()?.singleFunctionCallOrNull() ?: return false
+    if ((functionCall.symbol as? KaNamedFunctionSymbol)?.isInline != true) return false
+    val parameter = functionCall.argumentMapping[lambda]?.symbol as? KaValueParameterSymbol ?: return false
+    return !parameter.isNoinline && !parameter.isCrossinline
+}
 
-    /**
-     * Exception types caught by a try/catch between [expression] and [boundary]. A `try` only
-     * protects code inside its own `try` block - not its `catch` or `finally` blocks - and clauses
-     * outside the current scope do not apply, so we stop once we leave [boundary].
-     */
-    private fun KaSession.caughtExceptions(expression: KtExpression, boundary: KtElement?): List<KaType> = buildList {
-        var enclosing = expression.getParentOfType<KtTryExpression>(strict = true)
-        while (enclosing != null && (boundary == null || boundary.isAncestor(enclosing))) {
-            if (enclosing.tryBlock.isAncestor(expression)) {
-                addAll(enclosing.catchClauses.mapNotNull { it.catchParameter?.typeReference?.type })
-            }
-            enclosing = enclosing.getParentOfType<KtTryExpression>(strict = true)
+/**
+ * Exception types caught by a try/catch between [expression] and [boundary]. A `try` only protects
+ * code inside its own `try` block - not its `catch` or `finally` blocks - and clauses outside the
+ * current scope do not apply, so we stop once we leave [boundary].
+ */
+private fun KaSession.caughtExceptions(expression: KtExpression, boundary: KtElement?): List<KaType> = buildList {
+    var enclosing = expression.getParentOfType<KtTryExpression>(strict = true)
+    while (enclosing != null && (boundary == null || boundary.isAncestor(enclosing))) {
+        if (enclosing.tryBlock.isAncestor(expression)) {
+            addAll(enclosing.catchClauses.mapNotNull { it.catchParameter?.typeReference?.type })
         }
+        enclosing = enclosing.getParentOfType<KtTryExpression>(strict = true)
     }
 }
 
 /**
  * The checked (non-runtime, non-error) exception types a function is declared to throw: from a
- * Kotlin @Throws annotation, or - for Java methods, which have no such annotation - from the `throws`
- * clause read off the Java PSI. [useSite] provides resolution context for the Java-to-Kotlin type
- * conversion.
+ * Kotlin @Throws annotation, from the `throws` clause of a Java method (which the Analysis API does
+ * not expose), or - for a private function - inferred from its body. [useSite] provides resolution
+ * context for the Java-to-Kotlin type conversion; [visited] guards inference against recursion.
  */
-private fun KaSession.checkedExceptions(symbol: KaDeclarationSymbol, useSite: KtElement): List<KaType> =
-    (throwsExceptions(symbol) + javaThrowsExceptions(symbol, useSite)).filter { isChecked(it) }
+private fun KaSession.checkedExceptions(
+    symbol: KaDeclarationSymbol,
+    useSite: KtElement,
+    visited: Set<KtNamedFunction> = emptySet(),
+): List<KaType> =
+    (throwsExceptions(symbol) + javaThrowsExceptions(symbol, useSite) + inferredExceptions(symbol, visited))
+        .filter { isChecked(it) }
 
 private fun KaSession.throwsExceptions(symbol: KaDeclarationSymbol): List<KaType> =
     symbol.annotations
@@ -163,11 +180,41 @@ private fun KaSession.javaThrowsExceptions(symbol: KaDeclarationSymbol, useSite:
         ?.mapNotNull { it.asKaType(useSite) }
         .orEmpty()
 
+/** The checked exceptions escaping a private function's body, inferred as if it declared @Throws. */
+private fun KaSession.inferredExceptions(symbol: KaDeclarationSymbol, visited: Set<KtNamedFunction>): List<KaType> {
+    val function = (symbol.psi as? KtNamedFunction)?.takeIf { it.isPrivate() } ?: return emptyList()
+    if (function in visited) return emptyList()
+    val body = function.bodyExpression ?: return emptyList()
+    val nowVisited = visited + function
+
+    val thrown = body.collectDescendantsOfType<KtThrowExpression>()
+        .filter { enclosingScope(it) == function }
+        .mapNotNull { throwExpression ->
+            throwExpression.thrownExpression?.expressionType
+                ?.takeIf { isChecked(it) && escapes(it, throwExpression, function) }
+        }
+
+    val called = body.collectDescendantsOfType<KtCallExpression>()
+        .filter { enclosingScope(it) == function }
+        .flatMap { call ->
+            val callee = call.resolveToCall()?.singleFunctionCallOrNull()?.symbol ?: return@flatMap emptyList()
+            checkedExceptions(callee, call, nowVisited).filter { escapes(it, call, function) }
+        }
+
+    return thrown + called
+}
+
+/** True if [exception] is not caught by any try/catch between [expression] and [function]. */
+private fun KaSession.escapes(exception: KaType, expression: KtExpression, function: KtNamedFunction): Boolean =
+    caughtExceptions(expression, function).none { exception.isSubtypeOf(it) }
+
 private fun KaAnnotationValue.classLiteralTypes(): List<KaType> = when (this) {
     is KaAnnotationValue.ClassLiteralValue -> listOf(type)
     is KaAnnotationValue.ArrayValue -> values.flatMap { it.classLiteralTypes() }
     else -> emptyList()
 }
+
+private fun KtNamedFunction.isPrivate(): Boolean = hasModifier(KtTokens.PRIVATE_KEYWORD)
 
 private fun KaSession.isChecked(type: KaType): Boolean =
     !type.isSubtypeOf(RUNTIME_EXCEPTION) && !type.isSubtypeOf(ERROR)
