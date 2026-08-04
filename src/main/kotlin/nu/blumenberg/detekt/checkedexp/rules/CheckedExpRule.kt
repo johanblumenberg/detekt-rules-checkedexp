@@ -21,6 +21,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaDeclarationSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSamConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.markers.KaDeclarationContainerSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
@@ -155,7 +156,10 @@ private fun KaSession.handledExceptions(expression: KtExpression): List<KaType> 
  */
 private fun KaSession.permittedExceptions(symbol: KaDeclarationSymbol, useSite: KtElement): List<KaType> {
     val own = throwsExceptions(symbol) + javaThrowsExceptions(symbol, useSite)
-    return own.ifEmpty { overriddenExceptions(symbol, useSite) }
+    // A Java method's `throws` clause is complete and authoritative even when empty (it may narrow
+    // what it overrides), so it never inherits. A Kotlin override cannot restate @Throws, so an empty
+    // set means "inherit from the overridden method".
+    return if (symbol.isJavaMethod()) own else own.ifEmpty { overriddenExceptions(symbol, useSite) }
 }
 
 /**
@@ -254,9 +258,11 @@ private fun KaSession.checkedExceptions(
     visited: Set<KtNamedFunction> = emptySet(),
 ): List<KaType> {
     val own = throwsExceptions(symbol) + javaThrowsExceptions(symbol, useSite) + inferredExceptions(symbol, visited)
-    // A method that declares nothing of its own but overrides an interface method inherits that
-    // method's checked exceptions (a Kotlin override cannot carry @Throws).
-    return own.ifEmpty { overriddenExceptions(symbol, useSite) }.filter { isChecked(it) }
+    // A Kotlin method that declares nothing of its own but overrides an interface method inherits
+    // that method's checked exceptions (a Kotlin override cannot carry @Throws). A Java method's
+    // `throws` clause is authoritative even when empty, so it never inherits.
+    val declared = if (symbol.isJavaMethod()) own else own.ifEmpty { overriddenExceptions(symbol, useSite) }
+    return declared.filter { isChecked(it) }
 }
 
 private fun KaSession.throwsExceptions(symbol: KaDeclarationSymbol): List<KaType> =
@@ -367,6 +373,9 @@ private fun KaAnnotationValue.classLiteralTypes(): List<KaType> = when (this) {
 }
 
 private fun KtNamedFunction.isPrivate(): Boolean = hasModifier(KtTokens.PRIVATE_KEYWORD)
+
+private fun KaDeclarationSymbol.isJavaMethod(): Boolean =
+    origin == KaSymbolOrigin.JAVA_SOURCE || origin == KaSymbolOrigin.JAVA_LIBRARY
 
 private fun KaSession.isChecked(type: KaType): Boolean =
     !type.isSubtypeOf(RUNTIME_EXCEPTION) && !type.isSubtypeOf(ERROR)

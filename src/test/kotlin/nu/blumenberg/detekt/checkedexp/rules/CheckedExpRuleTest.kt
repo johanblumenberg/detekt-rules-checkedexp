@@ -1590,6 +1590,21 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
         // an override should be constrained the same way.
 
         @Test
+        fun `Accept calling a Java method that narrows its throws clause to nothing`() {
+            // Stream (via BaseStream) overrides AutoCloseable.close() - which throws Exception - but
+            // declares no throws, so calling it throws nothing.
+            val code =
+                """
+                fun fn(stream: java.util.stream.Stream<String>) {
+                  stream.close()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
         fun `Accept override throwing what the Java interface declares`() {
             val code =
                 """
