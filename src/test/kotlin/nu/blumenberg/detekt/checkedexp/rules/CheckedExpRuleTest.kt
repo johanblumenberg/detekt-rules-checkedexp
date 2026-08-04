@@ -1772,6 +1772,47 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
         }
 
         @Test
+        fun `Accept SAM lambda of a Java interface as implicit conversion throwing what its throws clause declares`() {
+            val code =
+                """
+                fun withCloseable(closeable: java.io.Closeable) {}
+
+                fun fn() {
+                  withCloseable {
+                    throw java.io.IOException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept SAM lambda of a Kotlin fun interface as implicit conversion throwing what it declares`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                fun interface Runner {
+                  @Throws(TestException::class)
+                  fun run()
+                }
+
+                fun withRunner(runner: Runner) {}
+
+                fun fn() {
+                  withRunner {
+                    throw TestException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
         fun `Error SAM lambda of a Java interface throwing beyond its throws clause`() {
             val code =
                 """

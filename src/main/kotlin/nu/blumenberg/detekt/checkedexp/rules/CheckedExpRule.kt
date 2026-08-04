@@ -1,6 +1,5 @@
 package nu.blumenberg.detekt.checkedexp.rules
 
-import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiMethod
 import dev.detekt.api.Config
@@ -13,6 +12,7 @@ import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.analyze
 import org.jetbrains.kotlin.analysis.api.annotations.KaAnnotationValue
 import org.jetbrains.kotlin.analysis.api.components.asKaType
+import org.jetbrains.kotlin.analysis.api.components.declaredMemberScope
 import org.jetbrains.kotlin.analysis.api.components.directlyOverriddenSymbols
 import org.jetbrains.kotlin.analysis.api.resolution.singleFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
@@ -20,7 +20,9 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaDeclarationSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSamConstructorSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.markers.KaDeclarationContainerSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaType
@@ -175,17 +177,28 @@ private fun KaSession.overriddenExceptions(symbol: KaDeclarationSymbol, useSite:
 @OptIn(KaExperimentalApi::class)
 private fun KaSession.samInterfaceExceptions(lambda: KtLambdaExpression, useSite: KtElement): List<KaType> {
     val call = lambda.getParentOfType<KtCallExpression>(strict = true) ?: return emptyList()
-    val sam = call.resolveToCall()?.singleFunctionCallOrNull()?.symbol as? KaSamConstructorSymbol ?: return emptyList()
-    // Kotlin `fun interface`: the @Throws annotation is carried on the SAM constructor.
-    val kotlinThrows = throwsExceptions(sam)
-    // Java functional interface: read the abstract method's `throws` clause from the interface PSI.
-    val javaThrows = ((sam.returnType as? KaClassType)?.symbol?.psi as? PsiClass)
-        ?.methods
-        ?.filter { it.body == null }
-        ?.flatMap { it.throwsList.referencedTypes.toList() }
-        ?.mapNotNull { it.asKaType(useSite) }
-        .orEmpty()
-    return kotlinThrows + javaThrows
+    val functionCall = call.resolveToCall()?.singleFunctionCallOrNull() ?: return emptyList()
+    val symbol = functionCall.symbol
+
+    // The functional interface the lambda is converted to: the SAM constructor's return type for an
+    // explicit conversion (`Closeable { ... }`), or the type of the parameter it is passed to for an
+    // implicit one (`withCloseable { ... }`).
+    val interfaceType = when (symbol) {
+        is KaSamConstructorSymbol -> symbol.returnType
+        else -> (functionCall.argumentMapping[lambda]?.symbol as? KaValueParameterSymbol)?.returnType
+    } ?: return emptyList()
+
+    // Read the exceptions declared by the interface's single abstract method - a Kotlin @Throws or a
+    // Java `throws` clause - which covers both interface kinds and both explicit and implicit conversion.
+    val abstractMethod = (interfaceType as? KaClassType)?.symbol
+        ?.let { it as? KaDeclarationContainerSymbol }
+        ?.declaredMemberScope
+        ?.callables
+        ?.filterIsInstance<KaNamedFunctionSymbol>()
+        ?.firstOrNull { it.modality == KaSymbolModality.ABSTRACT }
+        ?: return emptyList()
+
+    return throwsExceptions(abstractMethod) + javaThrowsExceptions(abstractMethod, useSite)
 }
 
 /**
