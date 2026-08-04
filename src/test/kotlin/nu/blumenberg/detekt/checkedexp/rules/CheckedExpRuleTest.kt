@@ -1789,6 +1789,22 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
         }
 
         @Test
+        fun `Accept SAM lambda passed to a Java stdlib method throwing what the interface declares`() {
+            // FutureTask's Callable constructor: call() declares `throws Exception`.
+            val code =
+                """
+                fun fn() {
+                  java.util.concurrent.FutureTask<String> {
+                    throw java.io.IOException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
         fun `Accept SAM lambda of a Kotlin fun interface as implicit conversion throwing what it declares`() {
             val code =
                 """

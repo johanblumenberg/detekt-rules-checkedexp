@@ -190,7 +190,7 @@ private fun KaSession.samInterfaceExceptions(lambda: KtLambdaExpression, useSite
 
     // Read the exceptions declared by the interface's single abstract method - a Kotlin @Throws or a
     // Java `throws` clause - which covers both interface kinds and both explicit and implicit conversion.
-    val abstractMethod = (interfaceType as? KaClassType)?.symbol
+    val abstractMethod = interfaceType.classType()?.symbol
         ?.let { it as? KaDeclarationContainerSymbol }
         ?.declaredMemberScope
         ?.callables
@@ -371,12 +371,12 @@ private fun KtNamedFunction.isPrivate(): Boolean = hasModifier(KtTokens.PRIVATE_
 private fun KaSession.isChecked(type: KaType): Boolean =
     !type.isSubtypeOf(RUNTIME_EXCEPTION) && !type.isSubtypeOf(ERROR)
 
-private fun KaType.simpleName(): String {
-    // Java types come back as flexible (platform) types, e.g. `InterruptedException!`; unwrap those.
-    val classType = when (this) {
-        is KaClassType -> this
-        is KaFlexibleType -> lowerBound as? KaClassType
-        else -> null
-    }
-    return classType?.classId?.shortClassName?.asString() ?: toString()
+private fun KaType.simpleName(): String =
+    classType()?.classId?.shortClassName?.asString() ?: toString()
+
+/** The [KaClassType] of this type, unwrapping the flexible (platform) types that Java types produce. */
+private fun KaType.classType(): KaClassType? = when (this) {
+    is KaClassType -> this
+    is KaFlexibleType -> lowerBound as? KaClassType
+    else -> null
 }
