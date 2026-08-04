@@ -1288,5 +1288,400 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
         }
     }
 
-    // @Throws on interfaces
+    @Nested
+    inner class `Implementing a Kotlin interface method` {
+        // An override's allowed checked exceptions come from the interface method it implements: it
+        // may throw those, but nothing more. Callers see the interface contract.
+
+        @Test
+        fun `Accept override throwing what the interface declares`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                class C : I {
+                  override fun m() {
+                    throw TestException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error override throwing beyond what the interface declares`() {
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                class C : I {
+                  override fun m() {
+                    throw OtherException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"OtherException\" not handled"))
+            assertEquals(SourceLocation(11, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Accept override throwing beyond the interface but catching it internally`() {
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                class C : I {
+                  override fun m() {
+                    try {
+                      throw OtherException()
+                    } catch (e: OtherException) {
+                      // handled
+                    }
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error calling an override requires handling the interface exceptions`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                class C : I {
+                  override fun m() {}
+                }
+
+                fun fn(c: C) {
+                  c.m()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(13, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Error calling through the interface type requires handling`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                fun fn(i: I) {
+                  i.m()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(9, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Accept override throwing a runtime exception`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                class C : I {
+                  override fun m() {
+                    throw RuntimeException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+    }
+
+    @Nested
+    inner class `Overriding methods from multiple interfaces` {
+        @Test
+        fun `Error override throwing what only one of two interfaces permits`() {
+            // Each interface permits a different exception, so the override may only throw what both
+            // permit - the intersection, which here is empty.
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+
+                interface A {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                interface B {
+                  @Throws(OtherException::class)
+                  fun m()
+                }
+
+                class C : A, B {
+                  override fun m() {
+                    throw TestException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(16, 5), findings[0].entity.location.source)
+        }
+    }
+
+    @Nested
+    inner class `Implementing a Java interface method` {
+        // Java interface methods declare exceptions with the `throws` keyword instead of @Throws;
+        // an override should be constrained the same way.
+
+        @Test
+        fun `Accept override throwing what the Java interface declares`() {
+            val code =
+                """
+                class C : java.io.Closeable {
+                  override fun close() {
+                    throw java.io.IOException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error override throwing beyond what the Java interface declares`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                class C : java.io.Closeable {
+                  override fun close() {
+                    throw TestException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(5, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Error calling a Java interface method requires handling`() {
+            val code =
+                """
+                fun fn(c: java.io.Closeable) {
+                  c.close()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"IOException\" not handled"))
+            assertEquals(SourceLocation(2, 5), findings[0].entity.location.source)
+        }
+    }
+
+    @Nested
+    inner class `@Throws is not allowed on an interface implementation` {
+        @Test
+        fun `Error on @Throws annotation on an override`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                class C : I {
+                  @Throws(TestException::class)
+                  override fun m() {}
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("@Throws is not allowed"))
+        }
+
+        @Test
+        fun `Accept @Throws annotation on a function that does not override anything`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun m() {
+                  throw TestException()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+    }
+
+    @Nested
+    inner class `Implementing an interface method with a lambda` {
+        // A lambda SAM-converted to a functional interface inherits that interface method's declared
+        // exceptions - it may throw those, but nothing more.
+
+        @Test
+        fun `Accept SAM lambda throwing what the interface declares`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                fun interface Runner {
+                  @Throws(TestException::class)
+                  fun run()
+                }
+
+                fun fn() {
+                  Runner {
+                    throw TestException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error SAM lambda throwing beyond what the interface declares`() {
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+
+                fun interface Runner {
+                  @Throws(TestException::class)
+                  fun run()
+                }
+
+                fun fn() {
+                  Runner {
+                    throw OtherException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"OtherException\" not handled"))
+            assertEquals(SourceLocation(11, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Error SAM lambda for an interface without throws throwing a checked exception`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                fun fn() {
+                  Runnable {
+                    throw TestException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(5, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Accept SAM lambda of a Java interface throwing what its throws clause declares`() {
+            val code =
+                """
+                fun fn() {
+                  java.io.Closeable {
+                    throw java.io.IOException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error SAM lambda of a Java interface throwing beyond its throws clause`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                fun fn() {
+                  java.io.Closeable {
+                    throw TestException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(5, 5), findings[0].entity.location.source)
+        }
+    }
 }
