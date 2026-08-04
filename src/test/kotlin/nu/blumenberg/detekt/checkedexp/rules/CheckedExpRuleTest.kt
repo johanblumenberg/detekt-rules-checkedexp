@@ -1791,4 +1791,146 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
             assertEquals(SourceLocation(5, 5), findings[0].entity.location.source)
         }
     }
+
+    @Nested
+    inner class `Rethrowing a caught exception` {
+        // `throw e` where `e` is a catch parameter only re-emits the checked exceptions that can
+        // actually reach that clause: what the try block throws, narrowed to the catch type, minus
+        // whatever earlier catch clauses already handle.
+
+        @Test
+        fun `Accept rethrowing when earlier clauses catch every checked exception the try can throw`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun doSomethingElse() {}
+
+                fun doSomething() {
+                  try {
+                    doSomethingElse()
+                  } catch (e: TestException) {
+                    // known exception handled
+                  } catch (e: Exception) {
+                    throw e
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error rethrowing narrows to the checked exception no earlier clause catches`() {
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+
+                @Throws(TestException::class, OtherException::class)
+                fun doSomethingElse() {}
+
+                fun doSomething() {
+                  try {
+                    doSomethingElse()
+                  } catch (e: TestException) {
+                    // only one known exception handled
+                  } catch (e: Exception) {
+                    throw e
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"OtherException\" not handled"))
+            assertEquals(SourceLocation(13, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Error rethrowing a catch-all over an uncaught checked exception`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                @Throws(TestException::class)
+                fun doSomethingElse() {}
+
+                fun doSomething() {
+                  try {
+                    doSomethingElse()
+                  } catch (e: Exception) {
+                    throw e
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(10, 5), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Accept rethrowing when the enclosing function declares the narrowed exception`() {
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+
+                @Throws(TestException::class, OtherException::class)
+                fun doSomethingElse() {}
+
+                @Throws(OtherException::class)
+                fun doSomething() {
+                  try {
+                    doSomethingElse()
+                  } catch (e: TestException) {
+                    // handled
+                  } catch (e: Exception) {
+                    throw e
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error calling a private function that rethrows contributes the narrowed exception`() {
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+
+                @Throws(TestException::class, OtherException::class)
+                fun doSomethingElse() {}
+
+                private fun p() {
+                  try {
+                    doSomethingElse()
+                  } catch (e: TestException) {
+                    // handled
+                  } catch (e: Exception) {
+                    throw e
+                  }
+                }
+
+                fun fn() {
+                  p()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"OtherException\" not handled"))
+            assertEquals(SourceLocation(18, 3), findings[0].entity.location.source)
+        }
+    }
 }

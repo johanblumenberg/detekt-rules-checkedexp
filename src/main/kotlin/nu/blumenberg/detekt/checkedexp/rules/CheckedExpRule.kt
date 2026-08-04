@@ -27,10 +27,13 @@ import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCatchClause
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtThrowExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
@@ -57,18 +60,21 @@ class CheckedExpRule(config: Config) :
 
         analyze(expression) {
             if (isInsidePrivateFunction(expression)) return
-            val thrownType = expression.thrownExpression?.expressionType ?: return
-            if (!isChecked(thrownType)) return
+            val thrown = thrownCheckedExceptions(expression, emptySet())
+            if (thrown.isEmpty()) return
 
             val handled = handledExceptions(expression)
-            if (handled.any { thrownType.isSubtypeOf(it) }) return
 
-            report(
-                Finding(
-                    Entity.from(expression),
-                    "Exception \"${thrownType.simpleName()}\" not handled",
-                ),
-            )
+            thrown
+                .filterNot { exception -> handled.any { exception.isSubtypeOf(it) } }
+                .forEach { exception ->
+                    report(
+                        Finding(
+                            Entity.from(expression),
+                            "Exception \"${exception.simpleName()}\" not handled",
+                        ),
+                    )
+                }
         }
     }
 
@@ -260,28 +266,86 @@ private fun KaSession.inferredExceptions(symbol: KaDeclarationSymbol, visited: S
     val function = (symbol.psi as? KtNamedFunction)?.takeIf { it.isPrivate() } ?: return emptyList()
     if (function in visited) return emptyList()
     val body = function.bodyExpression ?: return emptyList()
-    val nowVisited = visited + function
+    return escapingExceptions(body, boundary = function, scope = function, visited = visited + function)
+}
 
-    val thrown = body.collectDescendantsOfType<KtThrowExpression>()
-        .filter { enclosingScope(it) == function }
-        .mapNotNull { throwExpression ->
-            throwExpression.thrownExpression?.expressionType
-                ?.takeIf { isChecked(it) && escapes(it, throwExpression, function) }
+/**
+ * The checked exceptions that escape [container] - thrown directly or by a called function - minus
+ * those caught by a try/catch within [boundary]. Only expressions whose enclosing scope is [scope]
+ * count, so exceptions handled inside a nested lambda or local function are excluded.
+ */
+private fun KaSession.escapingExceptions(
+    container: KtElement,
+    boundary: KtElement,
+    scope: KtElement?,
+    visited: Set<KtNamedFunction>,
+): List<KaType> {
+    val thrown = container.collectDescendantsOfType<KtThrowExpression>()
+        .filter { enclosingScope(it) == scope }
+        .flatMap { throwExpression ->
+            thrownCheckedExceptions(throwExpression, visited).filter { escapes(it, throwExpression, boundary) }
         }
 
-    val called = body.collectDescendantsOfType<KtCallExpression>()
-        .filter { enclosingScope(it) == function }
+    val called = container.collectDescendantsOfType<KtCallExpression>()
+        .filter { enclosingScope(it) == scope }
         .flatMap { call ->
             val callee = call.resolveToCall()?.singleFunctionCallOrNull()?.symbol ?: return@flatMap emptyList()
-            checkedExceptions(callee, call, nowVisited).filter { escapes(it, call, function) }
+            checkedExceptions(callee, call, visited).filter { escapes(it, call, boundary) }
         }
 
     return thrown + called
 }
 
-/** True if [exception] is not caught by any try/catch between [expression] and [function]. */
-private fun KaSession.escapes(exception: KaType, expression: KtExpression, function: KtNamedFunction): Boolean =
-    caughtExceptions(expression, function).none { exception.isSubtypeOf(it) }
+/**
+ * The checked exceptions a `throw` contributes. A plain `throw` contributes its thrown type; a
+ * rethrow of a catch parameter (`throw e`) contributes only the checked exceptions that can actually
+ * reach that clause - what the try block throws, narrowed to the catch type, minus what earlier
+ * catch clauses already handle.
+ */
+private fun KaSession.thrownCheckedExceptions(
+    expression: KtThrowExpression,
+    visited: Set<KtNamedFunction>,
+): List<KaType> {
+    val thrownExpression = expression.thrownExpression ?: return emptyList()
+    val catchParameter = rethrownCatchParameter(thrownExpression)
+    return if (catchParameter != null) {
+        reachableExceptions(catchParameter, visited)
+    } else {
+        listOfNotNull(thrownExpression.expressionType?.takeIf { isChecked(it) })
+    }
+}
+
+/** The checked exceptions a `throw e` of [catchParameter] can actually re-emit. */
+private fun KaSession.reachableExceptions(catchParameter: KtParameter, visited: Set<KtNamedFunction>): List<KaType> {
+    val catchClause = catchParameter.getParentOfType<KtCatchClause>(strict = true) ?: return emptyList()
+    val tryExpression = catchClause.parent as? KtTryExpression ?: return emptyList()
+    val catchType = catchParameter.typeReference?.type ?: return emptyList()
+    val earlierTypes = tryExpression.catchClauses
+        .takeWhile { it !== catchClause }
+        .mapNotNull { it.catchParameter?.typeReference?.type }
+
+    return escapingExceptions(tryExpression.tryBlock, tryExpression.tryBlock, enclosingScope(tryExpression), visited)
+        .filter { it.isSubtypeOf(catchType) }
+        .filterNot { exception -> earlierTypes.any { exception.isSubtypeOf(it) } }
+}
+
+/** The catch parameter a bare `throw e` re-throws, or null if [thrownExpression] is not such a rethrow. */
+private fun rethrownCatchParameter(thrownExpression: KtExpression): KtParameter? {
+    val name = (thrownExpression as? KtNameReferenceExpression)?.getReferencedName() ?: return null
+    var current: PsiElement? = thrownExpression.parent
+    while (current != null) {
+        when (current) {
+            is KtNamedFunction, is KtLambdaExpression -> return null
+            is KtCatchClause -> current.catchParameter?.let { if (it.name == name) return it }
+        }
+        current = current.parent
+    }
+    return null
+}
+
+/** True if [exception] is not caught by any try/catch between [expression] and [boundary]. */
+private fun KaSession.escapes(exception: KaType, expression: KtExpression, boundary: KtElement): Boolean =
+    caughtExceptions(expression, boundary).none { exception.isSubtypeOf(it) }
 
 private fun KaAnnotationValue.classLiteralTypes(): List<KaType> = when (this) {
     is KaAnnotationValue.ClassLiteralValue -> listOf(type)
