@@ -47,8 +47,9 @@ private val ERROR = ClassId.fromString("kotlin/Error")
 class CheckedExpRule(config: Config) :
     Rule(
         config,
-        "Reports checked exceptions - thrown directly or declared via @Throws on a called " +
-            "function - that are neither caught nor re-declared by the enclosing function.",
+        "Enforces checked exceptions. A checked exception - thrown directly, or declared by a called " +
+            "function via @Throws, a Java `throws` clause, an overridden interface method, or (for a " +
+            "private function) inferred from its body - must be caught or declared by the enclosing scope.",
     ),
     RequiresAnalysisApi {
     override fun visitThrowExpression(expression: KtThrowExpression) {
@@ -132,11 +133,8 @@ private fun KaSession.isInsidePrivateFunction(expression: KtExpression): Boolean
 private fun KaSession.handledExceptions(expression: KtExpression): List<KaType> {
     val boundary = enclosingScope(expression)
     val declared = when (boundary) {
-        is KtNamedFunction -> throwsExceptions(boundary.symbol)
-            .ifEmpty { overriddenExceptions(boundary.symbol, expression) }
-
+        is KtNamedFunction -> permittedExceptions(boundary.symbol, expression)
         is KtLambdaExpression -> samInterfaceExceptions(boundary, expression)
-
         else -> emptyList()
     }
 
@@ -144,14 +142,24 @@ private fun KaSession.handledExceptions(expression: KtExpression): List<KaType> 
 }
 
 /**
- * Exceptions the interface method(s) a [symbol] overrides permit. When a method overrides several
- * interface methods, it may only throw what they all permit, so we take the intersection: a checked
- * exception is kept only if every overridden method declares a supertype of it.
+ * The exceptions a method may let escape: those it declares itself (a Kotlin @Throws or a Java
+ * `throws` clause), or - when it declares none - those it inherits by overriding another method.
+ */
+private fun KaSession.permittedExceptions(symbol: KaDeclarationSymbol, useSite: KtElement): List<KaType> {
+    val own = throwsExceptions(symbol) + javaThrowsExceptions(symbol, useSite)
+    return own.ifEmpty { overriddenExceptions(symbol, useSite) }
+}
+
+/**
+ * Exceptions the method(s) a [symbol] overrides permit. When a method overrides several methods it
+ * may only throw what they all permit, so we take the intersection: a checked exception is kept only
+ * if every overridden method permits a supertype of it. Each overridden method's permitted set is
+ * resolved recursively, so exceptions inherited through a chain of overrides are carried through.
  */
 private fun KaSession.overriddenExceptions(symbol: KaDeclarationSymbol, useSite: KtElement): List<KaType> {
     val overridden = (symbol as? KaCallableSymbol)?.directlyOverriddenSymbols?.toList().orEmpty()
     if (overridden.isEmpty()) return emptyList()
-    val permittedByEach = overridden.map { throwsExceptions(it) + javaThrowsExceptions(it, useSite) }
+    val permittedByEach = overridden.map { permittedExceptions(it, useSite) }
     return permittedByEach.flatten().filter { candidate ->
         permittedByEach.all { permitted -> permitted.any { candidate.isSubtypeOf(it) } }
     }
@@ -165,7 +173,7 @@ private fun KaSession.samInterfaceExceptions(lambda: KtLambdaExpression, useSite
     // Kotlin `fun interface`: the @Throws annotation is carried on the SAM constructor.
     val kotlinThrows = throwsExceptions(sam)
     // Java functional interface: read the abstract method's `throws` clause from the interface PSI.
-    val javaThrows = (sam.returnType as? KaClassType)?.symbol?.psi.let { it as? PsiClass }
+    val javaThrows = ((sam.returnType as? KaClassType)?.symbol?.psi as? PsiClass)
         ?.methods
         ?.filter { it.body == null }
         ?.flatMap { it.throwsList.referencedTypes.toList() }

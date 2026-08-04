@@ -1439,6 +1439,32 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
             val findings = subject.lintWithContext(env, code)
             assertEquals(0, findings.size)
         }
+
+        @Test
+        fun `Accept override throwing an exception inherited through an override chain`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                open class B : I {
+                  override fun m() {}
+                }
+
+                class C : B() {
+                  override fun m() {
+                    throw TestException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
     }
 
     @Nested
@@ -1474,6 +1500,87 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
             assertEquals(1, findings.size)
             assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
             assertEquals(SourceLocation(16, 5), findings[0].entity.location.source)
+        }
+    }
+
+    @Nested
+    inner class `Overriding a method in an anonymous object` {
+        @Test
+        fun `Accept anonymous object override throwing what the interface declares`() {
+            val code =
+                """
+                class TestException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                fun fn() {
+                  object : I {
+                    override fun m() {
+                      throw TestException()
+                    }
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error anonymous object override throwing beyond what the interface declares`() {
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                fun fn() {
+                  object : I {
+                    override fun m() {
+                      throw OtherException()
+                    }
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"OtherException\" not handled"))
+            assertEquals(SourceLocation(12, 7), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Accept constructing an anonymous object whose method throws`() {
+            // Constructing the object does not invoke its method, so the enclosing function is not
+            // required to handle the exception - it surfaces wherever the method is later called.
+            val code =
+                """
+                class TestException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                fun fn(): I {
+                  return object : I {
+                    override fun m() {
+                      throw TestException()
+                    }
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
         }
     }
 
