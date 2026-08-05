@@ -2005,4 +2005,140 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
             assertEquals(SourceLocation(18, 3), findings[0].entity.location.source)
         }
     }
+
+    @Nested
+    inner class `Functions annotated with @ThrowsAsUnchecked` {
+        // @ThrowsAsUnchecked(X) lets a function throw X in its body even though X is checked, while
+        // callers treat X as unchecked (they need not handle it). Matched by simple name, so the
+        // annotation can be declared anywhere.
+
+        @Test
+        fun `Accept throwing a listed exception in the body`() {
+            val code =
+                """
+                class TestException : Exception()
+                annotation class ThrowsAsUnchecked(vararg val exceptions: kotlin.reflect.KClass<out Throwable>)
+
+                @ThrowsAsUnchecked(TestException::class)
+                fun fn() {
+                  throw TestException()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept calling a function that throws a listed exception`() {
+            val code =
+                """
+                class TestException : Exception()
+                annotation class ThrowsAsUnchecked(vararg val exceptions: kotlin.reflect.KClass<out Throwable>)
+
+                @Throws(TestException::class)
+                fun throwingFunction() {}
+
+                @ThrowsAsUnchecked(TestException::class)
+                fun fn() {
+                  throwingFunction()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error throwing a checked exception not listed in the annotation`() {
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+                annotation class ThrowsAsUnchecked(vararg val exceptions: kotlin.reflect.KClass<out Throwable>)
+
+                @ThrowsAsUnchecked(TestException::class)
+                fun fn() {
+                  throw OtherException()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"OtherException\" not handled"))
+            assertEquals(SourceLocation(7, 3), findings[0].entity.location.source)
+        }
+
+        @Test
+        fun `Accept calling an annotated function without handling its exception`() {
+            val code =
+                """
+                class TestException : Exception()
+                annotation class ThrowsAsUnchecked(vararg val exceptions: kotlin.reflect.KClass<out Throwable>)
+
+                @ThrowsAsUnchecked(TestException::class)
+                fun throwsUnchecked() {
+                  throw TestException()
+                }
+
+                fun fn() {
+                  throwsUnchecked()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept calling a private annotated function without handling its exception`() {
+            val code =
+                """
+                class TestException : Exception()
+                annotation class ThrowsAsUnchecked(vararg val exceptions: kotlin.reflect.KClass<out Throwable>)
+
+                @ThrowsAsUnchecked(TestException::class)
+                private fun p() {
+                  throw TestException()
+                }
+
+                fun fn() {
+                  p()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error calling a private annotated function that also throws an unlisted exception`() {
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+                annotation class ThrowsAsUnchecked(vararg val exceptions: kotlin.reflect.KClass<out Throwable>)
+
+                @Throws(OtherException::class)
+                fun other() {}
+
+                @ThrowsAsUnchecked(TestException::class)
+                private fun p() {
+                  other()
+                  throw TestException()
+                }
+
+                fun fn() {
+                  p()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"OtherException\" not handled"))
+            assertEquals(SourceLocation(15, 3), findings[0].entity.location.source)
+        }
+    }
 }

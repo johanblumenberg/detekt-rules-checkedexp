@@ -49,6 +49,7 @@ private val THROWS_CLASS_IDS = setOf(
 )
 private val RUNTIME_EXCEPTION = ClassId.fromString("kotlin/RuntimeException")
 private val ERROR = ClassId.fromString("kotlin/Error")
+private const val THROWS_AS_UNCHECKED_NAME = "ThrowsAsUnchecked"
 
 class CheckedExpRule(config: Config) :
     Rule(
@@ -142,8 +143,11 @@ private fun KaSession.isInsidePrivateFunction(expression: KtExpression): Boolean
 private fun KaSession.handledExceptions(expression: KtExpression): List<KaType> {
     val boundary = enclosingScope(expression)
     val declared = when (boundary) {
-        is KtNamedFunction -> permittedExceptions(boundary.symbol, expression)
+        is KtNamedFunction -> permittedExceptions(boundary.symbol, expression) +
+            throwsAsUncheckedExceptions(boundary.symbol)
+
         is KtLambdaExpression -> samInterfaceExceptions(boundary, expression)
+
         else -> emptyList()
     }
 
@@ -271,6 +275,17 @@ private fun KaSession.throwsExceptions(symbol: KaDeclarationSymbol): List<KaType
         .flatMap { annotation -> annotation.arguments }
         .flatMap { argument -> argument.expression.classLiteralTypes() }
 
+/**
+ * Exceptions a function is annotated to let escape as unchecked via @ThrowsAsUnchecked: permitted to
+ * escape its body even though they are checked, and not propagated to callers. Matched by the
+ * annotation's simple name, so the annotation can be declared in any package.
+ */
+private fun KaSession.throwsAsUncheckedExceptions(symbol: KaDeclarationSymbol): List<KaType> =
+    symbol.annotations
+        .filter { it.classId?.shortClassName?.asString() == THROWS_AS_UNCHECKED_NAME }
+        .flatMap { annotation -> annotation.arguments }
+        .flatMap { argument -> argument.expression.classLiteralTypes() }
+
 /** Exception types from a Java method's `throws` clause, which the Analysis API does not expose. */
 @OptIn(KaExperimentalApi::class)
 private fun KaSession.javaThrowsExceptions(symbol: KaDeclarationSymbol, useSite: KtElement): List<KaType> =
@@ -285,7 +300,11 @@ private fun KaSession.inferredExceptions(symbol: KaDeclarationSymbol, visited: S
     val function = (symbol.psi as? KtNamedFunction)?.takeIf { it.isPrivate() } ?: return emptyList()
     if (function in visited) return emptyList()
     val body = function.bodyExpression ?: return emptyList()
+    // @ThrowsAsUnchecked exceptions are not propagated to callers, so they are excluded from what a
+    // private function is inferred to throw.
+    val unchecked = throwsAsUncheckedExceptions(symbol)
     return escapingExceptions(body, boundary = function, scope = function, visited = visited + function)
+        .filterNot { exception -> unchecked.any { exception.isSubtypeOf(it) } }
 }
 
 /**
