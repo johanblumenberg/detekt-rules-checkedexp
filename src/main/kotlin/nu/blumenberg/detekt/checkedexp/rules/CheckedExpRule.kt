@@ -114,14 +114,24 @@ class CheckedExpRule(config: Config) :
 
         if (!function.hasModifier(KtTokens.OVERRIDE_KEYWORD)) return
         analyze(function) {
-            if (function.symbol.annotations.none { it.classId in THROWS_CLASS_IDS }) return
-            report(
-                Finding(
-                    Entity.atName(function),
-                    "@Throws is not allowed on a function that overrides an interface method; " +
-                        "its checked exceptions are inherited from the interface.",
-                ),
-            )
+            val symbol = function.symbol
+            val declared = throwsExceptions(symbol)
+            if (declared.isEmpty()) return
+
+            // An override's @Throws may only narrow the overridden method's exceptions - each declared
+            // exception must be permitted by it. Anything beyond that widens the contract.
+            val permitted = overriddenExceptions(symbol, function)
+            declared
+                .filterNot { exception -> permitted.any { exception.isSubtypeOf(it) } }
+                .forEach { exception ->
+                    report(
+                        Finding(
+                            Entity.atName(function),
+                            "@Throws on an override may only narrow the overridden method's exceptions; " +
+                                "\"${exception.simpleName()}\" is not one of them.",
+                        ),
+                    )
+                }
         }
     }
 }
@@ -160,11 +170,28 @@ private fun KaSession.handledExceptions(expression: KtExpression): List<KaType> 
  */
 private fun KaSession.permittedExceptions(symbol: KaDeclarationSymbol, useSite: KtElement): List<KaType> {
     val own = throwsExceptions(symbol) + javaThrowsExceptions(symbol, useSite)
-    // A Java method's `throws` clause is complete and authoritative even when empty (it may narrow
-    // what it overrides), so it never inherits. A Kotlin override cannot restate @Throws, so an empty
-    // set means "inherit from the overridden method".
-    return if (symbol.isJavaMethod()) own else own.ifEmpty { overriddenExceptions(symbol, useSite) }
+    return declaredOrInherited(symbol, own, useSite)
 }
+
+/**
+ * A method's declared exceptions: its own set when that is authoritative, or - only for a Kotlin
+ * override with no @Throws of its own - those inherited from the method it overrides. Both a Java
+ * method's `throws` clause and an explicit (even empty) @Throws are authoritative and never inherit,
+ * so an override can narrow to nothing by writing `@Throws()`.
+ */
+private fun KaSession.declaredOrInherited(
+    symbol: KaDeclarationSymbol,
+    own: List<KaType>,
+    useSite: KtElement,
+): List<KaType> =
+    if (symbol.isJavaMethod() || symbol.hasThrowsAnnotation()) {
+        own
+    } else {
+        own.ifEmpty { overriddenExceptions(symbol, useSite) }
+    }
+
+private fun KaDeclarationSymbol.hasThrowsAnnotation(): Boolean =
+    annotations.any { it.classId in THROWS_CLASS_IDS }
 
 /**
  * Exceptions the method(s) a [symbol] overrides permit. When a method overrides several methods it
@@ -262,11 +289,7 @@ private fun KaSession.checkedExceptions(
     visited: Set<KtNamedFunction> = emptySet(),
 ): List<KaType> {
     val own = throwsExceptions(symbol) + javaThrowsExceptions(symbol, useSite) + inferredExceptions(symbol, visited)
-    // A Kotlin method that declares nothing of its own but overrides an interface method inherits
-    // that method's checked exceptions (a Kotlin override cannot carry @Throws). A Java method's
-    // `throws` clause is authoritative even when empty, so it never inherits.
-    val declared = if (symbol.isJavaMethod()) own else own.ifEmpty { overriddenExceptions(symbol, useSite) }
-    return declared.filter { isChecked(it) }
+    return declaredOrInherited(symbol, own, useSite).filter { isChecked(it) }
 }
 
 private fun KaSession.throwsExceptions(symbol: KaDeclarationSymbol): List<KaType> =

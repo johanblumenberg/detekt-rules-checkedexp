@@ -1657,9 +1657,12 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
     }
 
     @Nested
-    inner class `@Throws is not allowed on an interface implementation` {
+    inner class `@Throws on an override method` {
+        // An override may carry @Throws, but only to narrow the overridden method's exceptions - it
+        // may declare fewer or more specific ones, never more or broader.
+
         @Test
-        fun `Error on @Throws annotation on an override`() {
+        fun `Accept @Throws on an override declaring the same exception`() {
             val code =
                 """
                 class TestException : Exception()
@@ -1676,9 +1679,101 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
                 """.trimIndent()
 
             val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept @Throws on an override that narrows to fewer exceptions`() {
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+
+                interface I {
+                  @Throws(TestException::class, OtherException::class)
+                  fun m()
+                }
+
+                class C : I {
+                  @Throws(TestException::class)
+                  override fun m() {}
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept @Throws on an override that narrows to a subtype`() {
+            val code =
+                """
+                open class BaseException : Exception()
+                class DerivedException : BaseException()
+
+                interface I {
+                  @Throws(BaseException::class)
+                  fun m()
+                }
+
+                class C : I {
+                  @Throws(DerivedException::class)
+                  override fun m() {}
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error @Throws on an override that adds an extra exception`() {
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                class C : I {
+                  @Throws(TestException::class, OtherException::class)
+                  override fun m() {}
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
 
             assertEquals(1, findings.size)
-            assertThat(findings[0].message, containsString("@Throws is not allowed"))
+            assertThat(findings[0].message, containsString("narrow"))
+            assertThat(findings[0].message, containsString("\"OtherException\""))
+        }
+
+        @Test
+        fun `Error @Throws on an override declaring an exception the parent does not`() {
+            val code =
+                """
+                class TestException : Exception()
+                class OtherException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                class C : I {
+                  @Throws(OtherException::class)
+                  override fun m() {}
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("narrow"))
+            assertThat(findings[0].message, containsString("\"OtherException\""))
         }
 
         @Test
@@ -1695,6 +1790,59 @@ class CheckedExpRuleTest(val env: KotlinEnvironmentContainer) {
 
             val findings = subject.lintWithContext(env, code)
             assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Accept calling an override that narrows to no exceptions`() {
+            // An empty @Throws() narrows the interface's exceptions away, so callers handle nothing.
+            val code =
+                """
+                class TestException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                class C : I {
+                  @Throws()
+                  override fun m() {}
+                }
+
+                fun fn(c: C) {
+                  c.m()
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+            assertEquals(0, findings.size)
+        }
+
+        @Test
+        fun `Error throwing an inherited exception in an override that narrows to no exceptions`() {
+            // The override declared it throws nothing, so it may not throw the interface's exception.
+            val code =
+                """
+                class TestException : Exception()
+
+                interface I {
+                  @Throws(TestException::class)
+                  fun m()
+                }
+
+                class C : I {
+                  @Throws()
+                  override fun m() {
+                    throw TestException()
+                  }
+                }
+                """.trimIndent()
+
+            val findings = subject.lintWithContext(env, code)
+
+            assertEquals(1, findings.size)
+            assertThat(findings[0].message, containsString("Exception \"TestException\" not handled"))
+            assertEquals(SourceLocation(11, 5), findings[0].entity.location.source)
         }
     }
 
