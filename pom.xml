@@ -23,11 +23,13 @@
             <groupId>org.jetbrains.kotlin</groupId>
             <artifactId>kotlin-stdlib</artifactId>
             <version>${kotlin.version}</version>
+            <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>dev.detekt</groupId>
             <artifactId>detekt-api</artifactId>
             <version>${detekt.version}</version>
+            <scope>provided</scope>
         </dependency>
 
         <dependency>
