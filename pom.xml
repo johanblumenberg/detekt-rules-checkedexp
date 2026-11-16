@@ -33,6 +33,7 @@
     </scm>
 
     <properties>
+        <project.build.outputTimestamp>2026-11-16T00:00:00Z</project.build.outputTimestamp>
         <skipLint>false</skipLint>
         <java.version>17</java.version>
         <maven.compiler.source>17</maven.compiler.source>
@@ -138,12 +139,34 @@
                 <artifactId>dokka-maven-plugin</artifactId>
                 <version>2.3.0</version>
                 <executions>
+                    <!--
+                      Only generate the docs here. The javadocJar goal ignores
+                      project.build.outputTimestamp, so the jar is packaged by
+                      maven-jar-plugin below to keep the build reproducible.
+                    -->
+                    <execution>
+                        <id>generate-javadoc</id>
+                        <phase>prepare-package</phase>
+                        <goals>
+                            <goal>javadoc</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <version>3.4.2</version>
+                <executions>
                     <execution>
                         <id>attach-javadoc</id>
-                        <phase>package</phase>
                         <goals>
-                            <goal>javadocJar</goal>
+                            <goal>jar</goal>
                         </goals>
+                        <configuration>
+                            <classifier>javadoc</classifier>
+                            <classesDirectory>${project.build.directory}/dokkaJavadoc</classesDirectory>
+                        </configuration>
                     </execution>
                 </executions>
             </plugin>
