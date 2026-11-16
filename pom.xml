@@ -8,6 +8,7 @@
     <version>1.0-SNAPSHOT</version>
     <name>detekt-rules-checkedexp</name>
     <description>Detekt ruleset for Kotlin checked exceptions</description>
+    <url>https://github.com/johanblumenberg/detekt-rules-checkedexp</url>
 
     <licenses>
         <license>
@@ -16,6 +17,20 @@
             <distribution>repo</distribution>
         </license>
     </licenses>
+
+    <developers>
+        <developer>
+            <id>johanblumenberg</id>
+            <name>Johan Blumenberg</name>
+            <url>https://github.com/johanblumenberg</url>
+        </developer>
+    </developers>
+
+    <scm>
+        <connection>scm:git:https://github.com/johanblumenberg/detekt-rules-checkedexp.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/johanblumenberg/detekt-rules-checkedexp.git</developerConnection>
+        <url>https://github.com/johanblumenberg/detekt-rules-checkedexp</url>
+    </scm>
 
     <properties>
         <skipLint>false</skipLint>
