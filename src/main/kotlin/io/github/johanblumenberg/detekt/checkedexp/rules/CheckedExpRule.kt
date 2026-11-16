@@ -1,4 +1,4 @@
-package nu.blumenberg.detekt.checkedexp.rules
+package io.github.johanblumenberg.detekt.checkedexp.rules
 
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiMethod

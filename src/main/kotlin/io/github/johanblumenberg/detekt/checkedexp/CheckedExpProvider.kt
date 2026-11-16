@@ -1,9 +1,9 @@
-package nu.blumenberg.detekt.checkedexp
+package io.github.johanblumenberg.detekt.checkedexp
 
 import dev.detekt.api.RuleSet
 import dev.detekt.api.RuleSetId
 import dev.detekt.api.RuleSetProvider
-import nu.blumenberg.detekt.checkedexp.rules.CheckedExpRule
+import io.github.johanblumenberg.detekt.checkedexp.rules.CheckedExpRule
 
 class CheckedExpProvider : RuleSetProvider {
     override val ruleSetId = RuleSetId("checkedexp")

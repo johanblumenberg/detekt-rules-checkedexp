@@ -1,4 +1,4 @@
-package nu.blumenberg.detekt.checkedexp
+package io.github.johanblumenberg.detekt.checkedexp
 
 import dev.detekt.api.Config
 import dev.detekt.api.ConfigValidator

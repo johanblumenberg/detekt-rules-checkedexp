@@ -1,4 +1,4 @@
-package nu.blumenberg.detekt.checkedexp.rules
+package io.github.johanblumenberg.detekt.checkedexp.rules
 
 import dev.detekt.api.Config
 import dev.detekt.api.SourceLocation
