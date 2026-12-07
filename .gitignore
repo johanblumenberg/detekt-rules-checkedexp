@@ -1,2 +1,4 @@
 .idea
 target
+release.properties
+pom.xml.releaseBackup
